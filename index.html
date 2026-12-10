@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Snake Deluxe</title>
+<style>
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(160deg, #14141c, #1e1e2e);
+    font-family: system-ui, sans-serif;
+    color: #eee;
+  }
+  h1 { margin: 0 0 10px; letter-spacing: 3px; font-weight: 600; }
+  #hud {
+    display: flex;
+    gap: 18px;
+    margin-bottom: 10px;
+    font-size: 17px;
+    background: rgba(255,255,255,.06);
+    padding: 8px 18px;
+    border-radius: 10px;
+  }
+  #hud b { color: #8bc34a; }
+  #lives { letter-spacing: 2px; color: #ff5252; }
+  #time { color: #ffd54f; min-width: 60px; text-align: right; }
+  #banner {
+    height: 22px;
+    margin: 8px 0 0;
+    font-size: 15px;
+    color: #ffd54f;
+    font-weight: 600;
+  }
+  canvas {
+    background: #22222c;
+    border-radius: 10px;
+    box-shadow: 0 0 30px rgba(0,0,0,.6);
+  }
+  #overlay {
+    position: absolute;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    background: rgba(0,0,0,.7);
+    padding: 30px 46px;
+    border-radius: 14px;
+    text-align: center;
+  }
+  #overlay h2 { margin: 0; }
+  #overlay button {
+    font-size: 16px;
+    padding: 10px 28px;
+    border: none;
+    border-radius: 8px;
+    background: #4caf50;
+    color: #fff;
+    cursor: pointer;
+  }
+  #overlay button:hover { filter: brightness(1.1); }
+  .diff-buttons { display: flex; flex-direction: column; gap: 8px; }
+  .diff-buttons button { min-width: 240px; background: #3f51b5; }
+  .diff-buttons button:hover { background: #5c6bc0; }
+  .diff-desc { color: #aaa; font-size: 13px; }
+  #controls { margin-top: 12px; }
+  #restartBtn {
+    font-size: 15px;
+    padding: 8px 24px;
+    border: none;
+    border-radius: 8px;
+    background: #e53935;
+    color: #fff;
+    cursor: pointer;
+  }
+  #restartBtn:hover { background: #c62828; }
+  #hint { margin-top: 8px; color: #999; font-size: 14px; }
+</style>
+</head>
+<body>
+  <h1>SNAKE DELUXE</h1>
+
+  <div id="hud">
+    <span>Очки: <b id="score">0</b> <span id="mult"></span></span>
+    <span id="lives">❤❤❤</span>
+    <span>Уровень: <b id="level">1</b></span>
+    <span id="time">60</span>
+  </div>
+
+  <div style="position: relative;">
+    <canvas id="game" width="400" height="400"></canvas>
+    <div id="overlay">
+      <h2 id="overlayTitle"></h2>
+      <div id="overlayText"></div>
+      <div id="overlayButtons"></div>
+    </div>
+  </div>
+
+  <div id="banner"></div>
+
+  <div id="controls">
+    <button id="restartBtn">⟳ Рестарт (в меню)</button>
+  </div>
+
+  <div id="hint">Стрелки / WASD — движение, пробел — пауза</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const multEl = document.getElementById('mult');
+const livesEl = document.getElementById('lives');
+const levelEl = document.getElementById('level');
+const timeEl = document.getElementById('time');
+const bannerEl = document.getElementById('banner');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayText = document.getElementById('overlayText');
+const overlayButtons = document.getElementById('overlayButtons');
+
+const CELL = 20, COLS = 20, ROWS = 20;
+const LEVEL_GOAL = 10;
+const MAX_LEVEL = 5;
+const LEVEL_TIME = 60;
+const GOLD_LIFETIME = 60;
+
+// Сложности: стартовая скорость и насколько быстро она растёт от еды
+const DIFFICULTIES = [
+  {name: '🌱 Лёгкий',   startSpeed: 180, minSpeed: 90, accel: 1.5, speedDown: 10},
+  {name: '🎯 Средний',  startSpeed: 150, minSpeed: 75, accel: 2,   speedDown: 10},
+  {name: '🔥 Сложный',  startSpeed: 110, minSpeed: 65, accel: 3,   speedDown: 12},
+  {name: '💀 Безумный', startSpeed: 80,  minSpeed: 50, accel: 4,   speedDown: 15}
+];
+
+let diff = DIFFICULTIES[1]; // по умолчанию средний
+let snake, dir, nextDirs, food, gold, obstacles;
+let score, lives, level, baseSpeed, currentSpeed;
+let timeLeft, eventTimer, event, eventTicks;
+let tickCount, paused, gameOver, won, timer, running;
+let prevSnake, lastStep;
+
+// --- Меню выбора сложности ---
+
+function showMenu() {
+  running = false;
+  gameOver = false;
+  won = false;
+  paused = false;
+  clearTimeout(timer);
+  overlayTitle.textContent = 'Выберите сложность';
+  overlayText.innerHTML =
+    'Чем выше сложность — тем быстрее змейка <span class="diff-desc">' +
+    '(и тем быстрее набирает скорость от каждой еды)</span>';
+  overlayButtons.innerHTML = '';
+  DIFFICULTIES.forEach(d => {
+    const b = document.createElement('button');
+    b.textContent = d.name;
+    b.addEventListener('click', () => startGame(d));
+    overlayButtons.appendChild(b);
+  });
+  overlay.style.display = 'flex';
+  // статичная сцена в меню
+  snake = [{x: 8, y: 10}, {x: 7, y: 10}, {x: 6, y: 10}];
+  dir = {x: 1, y: 0};
+  prevSnake = null;
+  food = {x: 14, y: 10};
+  gold = null;
+  obstacles = [];
+}
+
+function startGame(d) {
+  clearTimeout(timer);
+  diff = d;
+  snake = [{x: 8, y: 10}, {x: 7, y: 10}, {x: 6, y: 10}];
+  dir = {x: 1, y: 0};
+  nextDirs = [];
+  obstacles = [];
+  score = 0;
+  lives = 3;
+  level = 1;
+  baseSpeed = d.startSpeed;
+  currentSpeed = d.startSpeed;
+  gold = null;
+  event = null;
+  eventTicks = 0;
+  tickCount = 0;
+  paused = false;
+  gameOver = false;
+  won = false;
+  running = true;
+  prevSnake = null;
+  lastStep = 0;
+  timeLeft = LEVEL_TIME;
+  scheduleEvent();
+  overlay.style.display = 'none';
+  bannerEl.textContent = d.name + ' — поехали!';
+  setTimeout(() => {
+    if (!gameOver && !won) bannerEl.textContent = event ? event.name : '';
+  }, 1500);
+  placeFood();
+  updateHud();
+  tick();
+}
+
+function placeFood() {
+  do {
+    food = {x: rnd(COLS), y: rnd(ROWS)};
+  } while (occupied(food.x, food.y));
+}
+
+function spawnGold() {
+  let p;
+  do {
+    p = {x: rnd(COLS), y: rnd(ROWS)};
+  } while (occupied(p.x, p.y) || (p.x === food.x && p.y === food.y));
+  gold = {x: p.x, y: p.y, ttl: GOLD_LIFETIME};
+}
+
+function occupied(x, y) {
+  return snake.some(s => s.x === x && s.y === y) ||
+         obstacles.some(o => o.x === x && o.y === y);
+}
+
+function rnd(n) { return Math.floor(Math.random() * n); }
+
+function addObstacles() {
+  const count = 2 + level;
+  for (let i = 0; i < count; i++) {
+    const horiz = Math.random() < 0.5;
+    const len = 2 + rnd(3);
+    const x = rnd(horiz ? COLS - len : COLS);
+    const y = rnd(horiz ? ROWS : ROWS - len);
+    for (let j = 0; j < len; j++) {
+      const c = {x: horiz ? x + j : x, y: horiz ? y : y + j};
+      const nearCenter = Math.abs(c.x - 10) < 4 && Math.abs(c.y - 10) < 4;
+      if (!occupied(c.x, c.y) && !nearCenter) obstacles.push(c);
+    }
+  }
+}
+
+function scheduleEvent() {
+  eventTimer = tickCount + 70 + rnd(60);
+}
+
+const EVENTS = [
+  {name: '⚡ Скоростной рывок!', factor: 0.6},
+  {name: '❄ Заморозка — всё замедлилось', factor: 1.6},
+  {name: '×2 Двойные очки!', factor: 1, mult: true}
+];
+
+function triggerEvent() {
+  const e = EVENTS[rnd(EVENTS.length)];
+  event = e;
+  eventTicks = 45;
+  bannerEl.textContent = e.name;
+}
+
+function updateHud() {
+  scoreEl.textContent = score;
+  multEl.textContent = event && event.mult ? '×2' : '';
+  livesEl.textContent = '❤'.repeat(Math.max(0, lives)) + '🖤'.repeat(Math.max(0, 3 - lives));
+  levelEl.textContent = level;
+  timeEl.textContent = Math.ceil(Math.max(0, timeLeft));
+  timeEl.style.color = timeLeft <= 10 ? '#ff5252' : '#ffd54f';
+}
+
+function die(reason) {
+  lives--;
+  updateHud();
+  if (lives <= 0) {
+    gameOver = true;
+    running = false;
+    overlayTitle.textContent = 'Game Over!';
+    overlayText.textContent =
+      'Причина: ' + reason + '. Очки: ' + score + ', уровень ' + level +
+      ' (' + diff.name + ')';
+    overlayButtons.innerHTML = '';
+    const again = document.createElement('button');
+    again.textContent = 'Играть снова';
+    again.addEventListener('click', () => startGame(diff)); // та же сложность
+    const menu = document.createElement('button');
+    menu.textContent = 'Сменить сложность';
+    menu.style.background = '#3f51b5';
+    menu.addEventListener('click', showMenu);
+    overlayButtons.appendChild(again);
+    overlayButtons.appendChild(menu);
+    overlay.style.display = 'flex';
+    return true;
+  }
+  snake = [{x: 8, y: 10}, {x: 7, y: 10}, {x: 6, y: 10}];
+  dir = {x: 1, y: 0};
+  nextDirs = [];
+  prevSnake = null;
+  timeLeft = LEVEL_TIME;
+  gold = null;
+  placeFood();
+  updateHud();
+  bannerEl.textContent = '💥 ' + reason + ' — потеряна жизнь!';
+  setTimeout(() => {
+    if (!gameOver && !won) bannerEl.textContent = event ? event.name : '';
+  }, 1200);
+  return false;
+}
+
+function tick() {
+  clearTimeout(timer);
+  if (gameOver || won) return;
+
+  if (paused) {
+    timer = setTimeout(tick, 100);
+    return;
+  }
+
+  tickCount++;
+
+  if (event) {
+    eventTicks--;
+    if (eventTicks <= 0) {
+      event = null;
+      bannerEl.textContent = '';
+      scheduleEvent();
+    }
+  } else if (tickCount >= eventTimer) {
+    triggerEvent();
+  }
+
+  const evFactor = event && !event.mult ? event.factor : 1;
+  const speed = Math.max(diff.minSpeed, baseSpeed * evFactor);
+  currentSpeed = speed;
+
+  if (nextDirs.length) {
+    const d = nextDirs.shift();
+    if (d.x !== -dir.x || d.y !== -dir.y) dir = d;
+  }
+  const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+
+  const hitWall = head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS;
+  const hitSelf = snake.some(s => s.x === head.x && s.y === head.y);
+  const hitObs = obstacles.some(o => o.x === head.x && o.y === head.y);
+
+  if (hitWall || hitSelf || hitObs) {
+    const reason = hitWall ? 'столкновение со стеной'
+                 : hitSelf ? 'змейка укусила себя'
+                 : 'врезалась в препятствие';
+    const ended = die(reason);
+    if (!ended) timer = setTimeout(tick, speed);
+    return;
+  }
+
+  prevSnake = snake.map(s => ({...s}));
+  snake.unshift(head);
+
+  let ate = false;
+  if (head.x === food.x && head.y === food.y) {
+    score += event && event.mult ? 2 : 1;
+    ate = true;
+    placeFood();
+  }
+  if (gold && head.x === gold.x && head.y === gold.y) {
+    score += 5;
+    ate = true;
+    gold = null;
+  }
+
+  if (ate) {
+    if (baseSpeed > diff.minSpeed) baseSpeed -= diff.accel; // ускорение зависит от сложности
+    if (Math.random() < 0.3 && !gold) spawnGold();
+    checkLevel();
+  } else {
+    snake.pop();
+  }
+
+  if (gold && --gold.ttl <= 0) gold = null;
+
+  timeLeft -= speed / 1000;
+  if (timeLeft <= 0) {
+    const ended = die('время вышло');
+    if (!ended) timer = setTimeout(tick, speed);
+    return;
+  }
+
+  lastStep = performance.now();
+  updateHud();
+  timer = setTimeout(tick, speed);
+}
+
+function checkLevel() {
+  if (level < MAX_LEVEL && score >= level * LEVEL_GOAL) {
+    level++;
+    baseSpeed = Math.max(diff.minSpeed, baseSpeed - diff.speedDown);
+    addObstacles();
+    timeLeft = LEVEL_TIME;
+    bannerEl.textContent = '🎉 Уровень ' + level + '! Появились препятствия';
+    setTimeout(() => {
+      if (!gameOver && !won) bannerEl.textContent = event ? event.name : '';
+    }, 2000);
+    updateHud();
+  }
+  if (level >= MAX_LEVEL && score >= MAX_LEVEL * LEVEL_GOAL) {
+    won = true;
+    running = false;
+    overlayTitle.textContent = '🏆 Победа!';
+    overlayText.textContent = 'Сложность: ' + diff.name + '. Итоговый счёт: ' + score;
+    overlayButtons.innerHTML = '';
+    const menu = document.createElement('button');
+    menu.textContent = 'В меню';
+    menu.style.background = '#3f51b5';
+    menu.addEventListener('click', showMenu);
+    overlayButtons.appendChild(menu);
+    overlay.style.display = 'flex';
+  }
+}
+
+function interpPts() {
+  let t = 0;
+  if (prevSnake && running && !paused) {
+    t = Math.min(1, (performance.now() - lastStep) / currentSpeed);
+  }
+  return snake.map((s, i) => {
+    if (prevSnake && t > 0) {
+      const p = i === 0 ? prevSnake[0] : prevSnake[i - 1];
+      return {x: (p.x + (s.x - p.x) * t + 0.5) * CELL,
+              y: (p.y + (s.y - p.y) * t + 0.5) * CELL};
+    }
+    return {x: (s.x + 0.5) * CELL, y: (s.y + 0.5) * CELL};
+  });
+}
+
+function draw(now) {
+  if (!snake) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = 'rgba(255,255,255,.05)';
+  for (let i = 0; i <= COLS; i++) {
+    ctx.beginPath(); ctx.moveTo(i*CELL, 0); ctx.lineTo(i*CELL, canvas.height); ctx.stroke();
+  }
+  for (let j = 0; j <= ROWS; j++) {
+    ctx.beginPath(); ctx.moveTo(0, j*CELL); ctx.lineTo(canvas.width, j*CELL); ctx.stroke();
+  }
+
+  ctx.fillStyle = '#555';
+  obstacles.forEach(o => ctx.fillRect(o.x*CELL + 1, o.y*CELL + 1, CELL - 2, CELL - 2));
+
+  ctx.fillStyle = '#e74c3c';
+  ctx.beginPath();
+  ctx.arc(food.x*CELL + CELL/2, food.y*CELL + CELL/2, CELL/2 - 3, 0, Math.PI*2);
+  ctx.fill();
+
+  if (gold) {
+    const pulse = Math.sin(now / 150) * 1.5;
+    ctx.fillStyle = '#ffd700';
+    ctx.beginPath();
+    ctx.arc(gold.x*CELL + CELL/2, gold.y*CELL + CELL/2, CELL/2 - 2 + pulse, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#b8860b';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  const pts = interpPts();
+  if (pts.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.lineWidth = CELL - 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#689f38';
+    ctx.stroke();
+  }
+
+  const h = pts[0];
+  ctx.fillStyle = '#8bc34a';
+  ctx.beginPath();
+  ctx.arc(h.x, h.y, CELL/2 - 1, 0, Math.PI*2);
+  ctx.fill();
+
+  let dx = dir.x, dy = dir.y;
+  if (pts.length > 1) {
+    dx = h.x - pts[1].x;
+    dy = h.y - pts[1].y;
+    const L = Math.hypot(dx, dy) || 1;
+    dx /= L; dy /= L;
+  }
+  const fx = dx * 4, fy = dy * 4;
+  const sx = -dy * 3, sy = dx * 3;
+  ctx.fillStyle = '#1b1b1b';
+  ctx.beginPath(); ctx.arc(h.x + fx + sx, h.y + fy + sy, 2, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(h.x + fx - sx, h.y + fy - sy, 2, 0, Math.PI*2); ctx.fill();
+}
+
+function loop(now) {
+  draw(now);
+  requestAnimationFrame(loop);
+}
+
+const keys = {
+  ArrowUp: {x: 0, y: -1},    KeyW: {x: 0, y: -1},
+  ArrowDown: {x: 0, y: 1},   KeyS: {x: 0, y: 1},
+  ArrowLeft: {x: -1, y: 0},  KeyA: {x: -1, y: 0},
+  ArrowRight: {x: 1, y: 0},  KeyD: {x: 1, y: 0}
+};
+
+document.addEventListener('keydown', e => {
+  if (!running) return; // в меню клавиши игры не работают
+  if (e.code === 'Space') {
+    e.preventDefault();
+    paused = !paused;
+    bannerEl.textContent = paused ? '⏸ Пауза' : (event ? event.name : '');
+    return;
+  }
+  const d = keys[e.code];
+  if (!d) return;
+  e.preventDefault();
+  if (paused) { paused = false; bannerEl.textContent = event ? event.name : ''; }
+  if (nextDirs.length < 3) nextDirs.push(d);
+});
+
+document.getElementById('restartBtn').addEventListener('click', showMenu);
+
+showMenu();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
